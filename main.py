@@ -10,11 +10,13 @@ from user_item_db import Item, User, UserItem, get_session
 
 
 class UserCreate(BaseModel):
+    Name: str = Field(min_length=1, max_length=50)
     username: str = Field(min_length=1, max_length=50)
     email: str = Field(max_length=255)
 
 
 class UserUpdate(BaseModel):
+    Name: str | None = Field(default=None, min_length=1, max_length=50)
     username: str | None = Field(default=None, min_length=1, max_length=50)
     email: str | None = Field(default=None, max_length=255)
 
@@ -22,17 +24,20 @@ class UserUpdate(BaseModel):
 class UserRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
+    Name: str
     username: str
     email: str
 
 
 class ItemCreate(BaseModel):
     name: str = Field(min_length=1, max_length=100)
+    Color: str | None = Field(default=None, max_length=50)
     description: str | None = Field(default=None, max_length=500)
 
 
 class ItemUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=100)
+    Color: str | None = Field(default=None, max_length=50)
     description: str | None = Field(default=None, max_length=500)
 
 
@@ -40,6 +45,7 @@ class ItemRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
     name: str
+    Color: str | None
     description: str | None
 
 
@@ -73,7 +79,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="User Item API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="User Item API", version="0.2.0", lifespan=lifespan)
 
 
 @app.get("/health")
@@ -170,16 +176,31 @@ async def delete_item(item_id: int, session: AsyncSession = Depends(get_session)
 
 
 @app.post("/user-items", response_model=UserItemRead, status_code=status.HTTP_201_CREATED)
-async def create_user_item(payload: UserItemCreate, session: AsyncSession = Depends(get_session)):
-    await get_or_404(session, User, payload.user_id)
-    await get_or_404(session, Item, payload.item_id)
-    link = UserItem(**payload.model_dump())
+async def create_user_item(
+    user_id: int,
+    item_id: int,
+    quantity: int = 1,
+    session: AsyncSession = Depends(get_session),
+):
+    await get_or_404(session, User, user_id)
+    await get_or_404(session, Item, item_id)
+
+    link = UserItem(
+        user_id=user_id,
+        item_id=item_id,
+        quantity=quantity,
+    )
     session.add(link)
+
     try:
         await session.commit()
     except IntegrityError:
         await session.rollback()
-        raise HTTPException(status_code=409, detail="This user already has this item")
+        raise HTTPException(
+            status_code=409,
+            detail="This user already has this item",
+        )
+
     await session.refresh(link)
     return link
 
@@ -203,6 +224,16 @@ async def delete_user_item(link_id: int, session: AsyncSession = Depends(get_ses
     await session.delete(await get_or_404(session, UserItem, link_id))
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+@app.get("/user/{user_id}/items", response_model=list[ItemRead])
+async def list_user_items(user_id: int, session: AsyncSession = Depends(get_session)):
+    await get_or_404(session, User, user_id)
+    return (await session.scalars(select(Item).join(UserItem).where(UserItem.user_id == user_id))).all()
+
+@app.get("/item/{item_id}/users", response_model=list[UserRead])
+async def list_item_users(item_id: int, session: AsyncSession = Depends(get_session)):
+    await get_or_404(session, Item, item_id)
+    return (await session.scalars(select(User).join(UserItem).where(UserItem.item_id == item_id))).all()
 
 
 if __name__ == "__main__":
